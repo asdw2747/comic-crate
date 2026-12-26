@@ -99,14 +99,14 @@ install -m 755 "$ROOT/target/release/comic-crate" "$APPDIR/usr/bin/comic-crate"
 install -m 755 "$ROOT/target/release/comic-crate-cli" "$APPDIR/usr/bin/comic-crate-cli"
 install -m 644 "$ROOT/assets/icon.png" \
   "$APPDIR/usr/share/icons/hicolor/256x256/apps/comiccrate.png"
+install -m 644 "$ROOT/assets/icon.png" "$APPDIR/comiccrate.png"
 install -m 644 "$ROOT/packaging/comiccrate.desktop" \
-  "$APPDIR/usr/share/applications/comiccrate.desktop"
+  "$APPDIR/usr/share/applications/io.github.comiccrate.ComicCrate.desktop"
+install -m 644 "$ROOT/packaging/comiccrate.desktop" \
+  "$APPDIR/io.github.comiccrate.ComicCrate.desktop"
 install -m 644 "$ROOT/packaging/comiccrate.appdata.xml" \
-  "$APPDIR/usr/share/metainfo/comiccrate.appdata.xml"
+  "$APPDIR/usr/share/metainfo/io.github.comiccrate.ComicCrate.appdata.xml"
 install -m 755 "$ROOT/packaging/AppRun" "$APPDIR/AppRun"
-
-ln -sfn "usr/share/icons/hicolor/256x256/apps/comiccrate.png" "$APPDIR/comiccrate.png"
-ln -sfn "usr/share/applications/comiccrate.desktop" "$APPDIR/comiccrate.desktop"
 
 # linuxdeploy copies required shared libraries into the AppDir. It is helpful
 # for portability, but the AppImage still works on this machine without it.
@@ -135,7 +135,12 @@ APPIMAGETOOL="$(
     "https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-${ARCH}.AppImage" \
     "https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-${ARCH}.AppImage"
 )"
-APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" "$APPIMAGETOOL" "$APPDIR" "$OUTPUT"
+# The AppDir must be readable by all users and must not keep a stale .DirIcon
+# produced by linuxdeploy/appimagetool inside the build tree.
+rm -f "$APPDIR/.DirIcon"
+chmod -R a+rX "$APPDIR"
+
+APPIMAGE_EXTRACT_AND_RUN=1 ARCH="$ARCH" "$APPIMAGETOOL" --no-appstream "$APPDIR" "$OUTPUT"
 chmod +x "$OUTPUT"
 
 echo

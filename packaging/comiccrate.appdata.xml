@@ -11,7 +11,7 @@
       integrated comic reader for CBZ, CBR, and PDF files.
     </p>
   </description>
-  <launchable type="desktop-id">comiccrate.desktop</launchable>
+  <launchable type="desktop-id">io.github.comiccrate.ComicCrate.desktop</launchable>
   <categories>
     <category>Graphics</category>
     <category>Utility</category>

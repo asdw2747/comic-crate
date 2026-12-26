@@ -211,6 +211,11 @@ pub fn is_converter_input_path(path: &Path) -> bool {
     has_extension(path, &["pdf", "cbr"])
 }
 
+/// Image files accepted by the page Composer workspace.
+pub fn is_image_import_path(path: &Path) -> bool {
+    has_extension(path, &["png", "jpg", "jpeg", "webp"])
+}
+
 /// Formats accepted by the integrated reader.
 pub fn is_reader_path(path: &Path) -> bool {
     has_extension(path, &["pdf", "cbr", "cbz"])
@@ -274,5 +279,14 @@ mod tests {
         assert_eq!(planned[0], Path::new("out/Comic_pdf (1).cbz"));
         assert_eq!(planned[1], Path::new("out/Comic_cbr.cbz"));
         assert_eq!(planned[2], Path::new("out/Comic_pdf.cbz"));
+    }
+
+    #[test]
+    fn import_image_extensions_are_recognized() {
+        for name in ["page.png", "page.JPG", "scan.jpeg", "art.webp"] {
+            assert!(is_image_import_path(Path::new(name)), "{name}");
+        }
+        assert!(!is_image_import_path(Path::new("comic.pdf")));
+        assert!(!is_image_import_path(Path::new("page.gif")));
     }
 }

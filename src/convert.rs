@@ -67,6 +67,175 @@ pub fn convert_input(
     }
 }
 
+/// One on-disk image page in the Composer export pipeline.
+#[derive(Clone, Debug)]
+pub struct ImagePageInput {
+    pub path: PathBuf,
+    /// Original filename used for the archive entry suffix and error messages.
+    pub name: String,
+}
+
+/// Export an arbitrary ordered list of image files into a CBZ archive.
+///
+/// Pages are processed one at a time in the caller's exact order, so large
+/// scans never accumulate in memory. Archive entry names are zero-padded
+/// sequential prefixes (`001.ext` or `001_original-name.ext`) so every comic
+/// reader displays the user-defined order.
+pub fn convert_image_pages(
+    title: &str,
+    pages: &[ImagePageInput],
+    output: &Path,
+    options: &ConvertOptions,
+    cancel: &AtomicBool,
+    progress: &(dyn Fn(usize, usize) + Sync),
+) -> Result<ConvertOutcome, String> {
+    let started = Instant::now();
+    if pages.is_empty() {
+        return Err("No pages to export.".to_owned());
+    }
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Conversion cancelled.".to_owned());
+    }
+
+    let source_bytes: u64 = pages
+        .iter()
+        .map(|page| fs::metadata(&page.path).map(|meta| meta.len()).unwrap_or(0))
+        .sum();
+
+    if output.exists() && !options.overwrite {
+        return Ok(ConvertOutcome {
+            output: output.to_path_buf(),
+            source_bytes,
+            total_pages: 0,
+            extracted_pages: 0,
+            bytes_written: fs::metadata(output).map(|meta| meta.len()).unwrap_or(0),
+            warnings: vec![
+                "Output already exists; skipped because overwrite is disabled.".to_owned(),
+            ],
+            skipped: true,
+            elapsed_ms: started.elapsed().as_millis(),
+        });
+    }
+
+    let output_dir = output.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(output_dir)
+        .map_err(|err| format!("Could not create output folder: {err}"))?;
+
+    let total_pages = pages.len();
+    let encode_options = EncodeOptions {
+        mode: options.image_mode,
+        webp_quality: options.webp_quality,
+        jpeg_quality: options.jpeg_quality,
+    };
+
+    let temp = temp_path(output);
+    let mut guard = TempGuard::new(temp.clone());
+    let file = File::create(&temp).map_err(|err| format!("Could not create .cbz file: {err}"))?;
+    let mut zip = ZipWriter::new(BufWriter::new(file));
+    let file_options = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+
+    if options.comic_info {
+        zip.start_file("ComicInfo.xml", file_options)
+            .map_err(zip_error)?;
+        zip.write_all(comic_info::build(title, total_pages).as_bytes())
+            .map_err(|err| format!("Could not write ComicInfo.xml: {err}"))?;
+    }
+
+    progress(0, total_pages);
+    let mut warnings = Vec::new();
+    for (index, page) in pages.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Conversion cancelled.".to_owned());
+        }
+        let page_number = index + 1;
+        let bytes = fs::read(&page.path).map_err(|err| {
+            format!(
+                "Page {page_number} ({}): could not read image: {err}",
+                page.name
+            )
+        })?;
+        let image = encode_image_file(&bytes, &encode_options)
+            .map_err(|err| format!("Page {page_number} ({}): {err}", page.name))?;
+        if image.bytes.is_empty() || image.width == 0 || image.height == 0 {
+            return Err(format!(
+                "Page {page_number} ({}): no valid page image was produced",
+                page.name
+            ));
+        }
+        warnings.extend(
+            image
+                .warnings
+                .iter()
+                .map(|warning| format!("Page {page_number}: {warning}")),
+        );
+        let entry_name = cbz_image_entry_name(index, total_pages, &page.name, image.extension);
+        zip.start_file(&entry_name, file_options)
+            .map_err(zip_error)?;
+        zip.write_all(&image.bytes)
+            .map_err(|err| format!("Could not write page {page_number}: {err}"))?;
+        progress(page_number, total_pages);
+    }
+
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Conversion cancelled.".to_owned());
+    }
+
+    let mut writer = zip.finish().map_err(zip_error)?;
+    writer
+        .flush()
+        .map_err(|err| format!("Could not finish .cbz file: {err}"))?;
+    drop(writer);
+
+    replace_file(&temp, output)?;
+    guard.disarm();
+    let bytes_written = fs::metadata(output).map(|meta| meta.len()).unwrap_or(0);
+
+    Ok(ConvertOutcome {
+        output: output.to_path_buf(),
+        source_bytes,
+        total_pages,
+        extracted_pages: total_pages,
+        bytes_written,
+        warnings,
+        skipped: false,
+        elapsed_ms: started.elapsed().as_millis(),
+    })
+}
+
+/// Build a stable, naturally ordered ZIP entry name for a Composer page.
+fn cbz_image_entry_name(
+    page_index: usize,
+    total_pages: usize,
+    original_name: &str,
+    extension: &str,
+) -> String {
+    let digits = total_pages.to_string().len().max(3);
+    let page_number = page_index + 1;
+    let raw_stem = Path::new(original_name)
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let mut safe = String::with_capacity(raw_stem.len());
+    for ch in raw_stem.chars() {
+        if ch.is_alphanumeric() || matches!(ch, '-' | '_' | '.') {
+            safe.push(ch);
+        } else {
+            safe.push('_');
+        }
+    }
+    let safe = safe
+        .trim_matches(|ch: char| ch == '.' || ch == '_' || ch == ' ')
+        .chars()
+        .take(64)
+        .collect::<String>();
+    let redundant_number = !safe.is_empty() && safe.chars().all(|ch| ch.is_ascii_digit());
+    if safe.is_empty() || redundant_number {
+        format!("{page_number:0width$}.{extension}", width = digits)
+    } else {
+        format!("{page_number:0width$}_{safe}.{extension}", width = digits)
+    }
+}
+
 /// Convert one PDF into a CBZ archive.
 ///
 /// All page images are first located in page order, then decoded/encoded in

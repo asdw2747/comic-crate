@@ -1,9 +1,9 @@
 [package]
 name = "comic-crate"
-version = "1.0.1"
+version = "1.1.0"
 edition = "2021"
 rust-version = "1.95"
-description = "A lightweight, parallel comic archive converter (PDF/CBR to CBZ) and reader."
+description = "A lightweight, parallel comic archive converter (PDF/CBR/images to CBZ), page composer, and reader."
 license = "MIT"
 
 [dependencies]

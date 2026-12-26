@@ -12,6 +12,7 @@ use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::{CompressionType, FilterType as PngFilter, PngEncoder};
 use image::{DynamicImage, ExtendedColorType, ImageEncoder};
 use lopdf::{Dictionary, Document, Object, Stream};
+use std::path::Path;
 
 /// Refuse absurd page dimensions before allocating anything.
 const MAX_PIXELS: u64 = 100_000_000;
@@ -266,6 +267,25 @@ pub fn decode_page_rgba(stream: &Stream, doc: &Document) -> Result<RasterPage, S
         height: rendered.height,
         rgba,
     })
+}
+
+/// Read only an image file's header to validate its format and dimensions
+/// without decoding all pixels. Used when importing large scanner pages.
+pub fn validate_image_file(path: &Path) -> Result<(u32, u32), String> {
+    let reader = image::ImageReader::open(path)
+        .map_err(|error| format!("Could not open image: {error}"))?
+        .with_guessed_format()
+        .map_err(|error| format!("Could not read image format: {error}"))?;
+    let (width, height) = reader
+        .into_dimensions()
+        .map_err(|error| format!("Could not read image dimensions: {error}"))?;
+    if width == 0 || height == 0 {
+        return Err("image has zero dimensions".to_owned());
+    }
+    if u64::from(width).saturating_mul(u64::from(height)) > MAX_PIXELS {
+        return Err(format!("image is too large ({width} x {height})"));
+    }
+    Ok((width, height))
 }
 
 /// True when `bytes` is a JP2 container or a raw JPEG 2000 codestream.

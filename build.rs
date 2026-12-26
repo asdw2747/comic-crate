@@ -19,7 +19,7 @@ fn main() {
         // Embed the .ico into the compiled executable when provided. The window
         // icon itself is embedded from assets/icon.png in src/app.rs.
         if std::path::Path::new("assets/icon.ico").exists() {
-            let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.0.1".into());
+            let version = std::env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "1.1.0".into());
             let mut resource = winresource::WindowsResource::new();
             resource.set_icon("assets/icon.ico");
             resource.set("ProductName", "ComicCrate");

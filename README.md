@@ -1,9 +1,12 @@
-# ComicCrate v1.0.1
+# ComicCrate v1.1.0
 
 A lightweight, native desktop **comic archive converter and reader** written in
 Rust.
 
-- **Convert PDF and CBR → CBZ** with lossless passthrough by default.
+- **Convert PDF, CBR, and image scans → CBZ** with lossless passthrough by
+  default.
+- **Composer workspace** for importing image files/folders, PDFs, or CBRs,
+  reordering pages visually, and exporting the exact order.
 - **Parallel encoding** with Rayon and optional PNG / WebP / JPEG modes.
 - **Integrated reader** for `.cbz`, `.cbr`, and `.pdf`.
 - Single self-contained executable, custom window/taskbar icon, dark UI.
@@ -32,6 +35,39 @@ Rust.
   increases.
 - Batch queue supports drag-and-drop, folder drops, file dialogs, overwrite
   control, custom output folders, and optional source deletion.
+
+### Composer (images and page reordering)
+
+The **Composer** tab builds a single CBZ from any mix of:
+
+- Individual `.png`, `.jpg`, `.jpeg`, or `.webp` files (multi-select supported).
+- A folder of scanned images (recursive, junk files such as `__MACOSX`,
+  `.DS_Store`, `Thumbs.db`, and `._*` ignored).
+- PDFs and CBRs, staged into page images for the current session.
+
+Features:
+
+- Natural alphanumeric filename sorting on import and with **Reset sort**.
+- Thumbnail grid with 1-based page numbers and original filenames. Thumbnails
+  are decoded lazily on one background thread, cached in a bounded LRU, and
+  full-resolution scans stay on disk.
+- Reorder with drag-and-drop, **Move Up / Move Down / Top / Bottom /
+  Remove page** buttons, or `Ctrl+Up`, `Ctrl+Down`, `Ctrl+Home`, `Ctrl+End`,
+  and `Delete`.
+- **Add images / comics…** and **Add folder…** append more pages to the current
+  session.
+- Default output paths:
+  - single PDF/CBR → next to the source file (existing behavior)
+  - folder of images → `<parent>/<FolderName>.cbz`
+  - loose images → their common parent folder
+  - the output path is editable and has a **Browse…** picker.
+- Export processes pages sequentially in the exact user-defined order. Entry
+  names use zero-padded sequential prefixes (`001.ext` or
+  `001_original-name.ext`) so external readers and the built-in reader preserve
+  the order.
+- **Original / raw** mode copies imported PNG/JPEG/WebP bytes directly; the
+  other output modes re-encode them using the same pipeline as PDF/CBR pages.
+- After export, **Open in Reader** opens the generated CBZ directly.
 
 ### Reader
 
@@ -122,6 +158,9 @@ Release profile: `opt-level = 3`, `lto = true`, `codegen-units = 1`,
 4. Press **Convert**.
 5. Click **Open in Reader** on a finished row, or switch to the **Reader** tab
    and open any CBZ/CBR/PDF.
+6. For scanned pages or visual reordering, switch to the **Composer** tab, add
+   images, a folder, or a PDF/CBR, reorder the thumbnails, choose the output
+   `.cbz` path, and press **Export .cbz**.
 
 The **About** button in the top bar shows the embedded icon, version, supported
 formats, and MIT license notice.

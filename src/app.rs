@@ -1,10 +1,11 @@
 //! egui user interface.
 
+use crate::composer::Composer;
 use crate::reader::Reader;
 use crate::worker::{self, Command, Event};
 use comic_crate::model::{
-    is_converter_input_path, is_reader_path, output_path_for, plan_output_paths, ConvertOptions,
-    ConvertOutcome, ImageOutputMode,
+    is_converter_input_path, is_image_import_path, is_reader_path, output_path_for,
+    plan_output_paths, ConvertOptions, ConvertOutcome, ImageOutputMode,
 };
 use eframe::egui;
 use egui::{
@@ -17,16 +18,16 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-const BG: Color32 = Color32::from_rgb(14, 15, 19);
-const PANEL: Color32 = Color32::from_rgb(21, 22, 28);
-const CARD: Color32 = Color32::from_rgb(28, 30, 38);
-const CARD_ACTIVE: Color32 = Color32::from_rgb(33, 36, 46);
-const MUTED: Color32 = Color32::from_rgb(148, 152, 166);
-const ACCENT: Color32 = Color32::from_rgb(96, 160, 255);
-const GREEN: Color32 = Color32::from_rgb(92, 200, 132);
-const ORANGE: Color32 = Color32::from_rgb(240, 172, 84);
-const RED: Color32 = Color32::from_rgb(240, 110, 110);
-const YELLOW: Color32 = Color32::from_rgb(226, 200, 96);
+pub(crate) const BG: Color32 = Color32::from_rgb(14, 15, 19);
+pub(crate) const PANEL: Color32 = Color32::from_rgb(21, 22, 28);
+pub(crate) const CARD: Color32 = Color32::from_rgb(28, 30, 38);
+pub(crate) const CARD_ACTIVE: Color32 = Color32::from_rgb(33, 36, 46);
+pub(crate) const MUTED: Color32 = Color32::from_rgb(148, 152, 166);
+pub(crate) const ACCENT: Color32 = Color32::from_rgb(96, 160, 255);
+pub(crate) const GREEN: Color32 = Color32::from_rgb(92, 200, 132);
+pub(crate) const ORANGE: Color32 = Color32::from_rgb(240, 172, 84);
+pub(crate) const RED: Color32 = Color32::from_rgb(240, 110, 110);
+pub(crate) const YELLOW: Color32 = Color32::from_rgb(226, 200, 96);
 const APP_ICON_BYTES: &[u8] = include_bytes!("../assets/icon.png");
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -97,6 +98,7 @@ struct BatchState {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     Converter,
+    Composer,
     Reader,
 }
 
@@ -105,6 +107,7 @@ pub struct App {
     jobs: Vec<Job>,
     next_id: u64,
     worker: worker::Worker,
+    composer: Composer,
     reader: Reader,
     options: ConvertOptions,
     running: bool,
@@ -124,12 +127,14 @@ impl App {
             jobs: Vec::new(),
             next_id: 1,
             worker: worker::spawn(),
+            composer: Composer::new(),
             reader: Reader::new(),
             options: ConvertOptions::default(),
             running: false,
             cancel: None,
             batch: BatchState::default(),
-            status_line: "Drop PDF or CBR comics, or a folder, anywhere in this window.".to_owned(),
+            status_line: "Drop PDF/CBR comics in Converter, or open Composer for image scans."
+                .to_owned(),
             drop_hover: false,
             about_open: false,
             about_icon: None,
@@ -198,7 +203,14 @@ impl App {
 
     fn select_folder(&mut self) {
         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-            self.add_paths([folder]);
+            let mut found = Vec::new();
+            collect_pdfs(&folder, &mut found, 0);
+            if found.is_empty() {
+                self.tab = Tab::Composer;
+                self.composer.import_paths(vec![folder]);
+            } else {
+                self.add_paths([folder]);
+            }
         }
     }
 
@@ -441,7 +453,12 @@ impl App {
                 !input.raw.hovered_files.is_empty(),
             )
         });
-        self.drop_hover = hovering && (self.tab == Tab::Reader || !self.running);
+        self.drop_hover = hovering
+            && match self.tab {
+                Tab::Reader => true,
+                Tab::Composer => !self.composer.is_busy(),
+                Tab::Converter => !self.running,
+            };
 
         if dropped.is_empty() {
             return;
@@ -461,6 +478,24 @@ impl App {
                 self.reader.open_path(path.clone(), ctx);
             } else {
                 self.status_line = "Reader supports CBZ, CBR and PDF files.".to_owned();
+            }
+            return;
+        }
+
+        if self.tab == Tab::Composer {
+            if self.composer.is_busy() {
+                self.status_line = "Wait for the current import or export to finish.".to_owned();
+                return;
+            }
+            let is_cbz = |path: &Path| {
+                path.extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| extension.eq_ignore_ascii_case("cbz"))
+            };
+            if paths.len() == 1 && is_cbz(&paths[0]) {
+                self.open_in_reader(paths[0].clone(), ctx);
+            } else {
+                self.composer.import_paths(paths);
             }
             return;
         }
@@ -495,6 +530,19 @@ impl App {
             return;
         }
 
+        let has_image_folder = paths.iter().any(|path| {
+            is_image_import_path(path)
+                || fs::metadata(path)
+                    .map(|metadata| metadata.is_dir())
+                    .unwrap_or(false)
+        });
+        if has_image_folder {
+            self.tab = Tab::Composer;
+            ctx.request_repaint();
+            self.composer.import_paths(paths);
+            return;
+        }
+
         if let Some(cbz) = paths.iter().find(|path| {
             path.extension()
                 .and_then(|extension| extension.to_str())
@@ -510,7 +558,7 @@ impl App {
         if self.tab == tab {
             return;
         }
-        if tab == Tab::Converter {
+        if tab != Tab::Reader {
             self.reader.exit_fullscreen(ctx);
         }
         self.tab = tab;
@@ -562,15 +610,18 @@ impl App {
                     ui.label(
                         RichText::new(
                             "A lightweight, parallel comic archive converter \
-                             (PDF/CBR to CBZ) and reader.",
+                             (PDF/CBR/images to CBZ) and reader.",
                         )
                         .small()
                         .color(MUTED),
                     );
                     ui.add_space(12.0);
                     ui.label(
-                        RichText::new("Supported formats: .pdf \u{00b7} .cbr \u{00b7} .cbz")
-                            .small(),
+                        RichText::new(
+                            "Supported formats: .pdf \u{00b7} .cbr \u{00b7} .cbz \u{00b7} \
+                             .png \u{00b7} .jpg \u{00b7} .jpeg \u{00b7} .webp",
+                        )
+                        .small(),
                     );
                     ui.add_space(4.0);
                     ui.label(
@@ -609,7 +660,7 @@ impl App {
                         );
                         ui.label(
                             RichText::new(format!(
-                                "v{} \u{00b7} PDF/CBR \u{2192} CBZ \u{00b7} reader",
+                                "v{} \u{00b7} PDF/CBR/images \u{2192} CBZ \u{00b7} reader",
                                 env!("CARGO_PKG_VERSION")
                             ))
                             .small()
@@ -631,6 +682,12 @@ impl App {
                             .clicked()
                         {
                             self.set_tab(Tab::Reader, &ctx);
+                        }
+                        if ui
+                            .selectable_label(self.tab == Tab::Composer, "Composer")
+                            .clicked()
+                        {
+                            self.set_tab(Tab::Composer, &ctx);
                         }
                         if ui
                             .selectable_label(self.tab == Tab::Converter, "Converter")
@@ -676,83 +733,7 @@ impl App {
                 ui.separator();
                 ui.add_space(8.0);
                 ui.label(RichText::new("Output image").strong());
-                ui.add_enabled_ui(!self.running, |ui| {
-                    egui::ComboBox::from_id_salt("image_mode")
-                        .width(ui.available_width())
-                        .selected_text(self.options.image_mode.short_label())
-                        .show_ui(ui, |ui| {
-                            for mode in [
-                                ImageOutputMode::Original,
-                                ImageOutputMode::PngBest,
-                                ImageOutputMode::WebpLossless,
-                                ImageOutputMode::WebpLossy,
-                                ImageOutputMode::Jpeg,
-                            ] {
-                                ui.selectable_value(
-                                    &mut self.options.image_mode,
-                                    mode,
-                                    mode.label(),
-                                );
-                            }
-                        });
-
-                    match self.options.image_mode {
-                        ImageOutputMode::WebpLossy => {
-                            ui.add(
-                                egui::Slider::new(&mut self.options.webp_quality, 70..=100)
-                                    .text("WebP quality"),
-                            );
-                            ui.label(
-                                RichText::new(
-                                    "Lower quality = smaller files; pages are never resized.",
-                                )
-                                .small()
-                                .color(MUTED),
-                            );
-                        }
-                        ImageOutputMode::Jpeg => {
-                            ui.add(
-                                egui::Slider::new(&mut self.options.jpeg_quality, 75..=100)
-                                    .text("JPEG quality"),
-                            );
-                            ui.label(
-                                RichText::new(
-                                    "Lower quality = smaller files; pages are never resized.",
-                                )
-                                .small()
-                                .color(MUTED),
-                            );
-                        }
-                        _ => {}
-                    }
-                });
-                let note = match self.options.image_mode {
-                    ImageOutputMode::Original => {
-                        "JPEG streams are copied byte-for-byte; everything else becomes \
-                         max-compression PNG."
-                    }
-                    ImageOutputMode::PngBest => {
-                        "Every page is decoded and re-encoded as lossless max-compression PNG."
-                    }
-                    ImageOutputMode::WebpLossless => {
-                        "Every page is decoded and re-encoded as lossless WebP."
-                    }
-                    ImageOutputMode::WebpLossy => {
-                        "Every page is decoded and re-encoded as lossy WebP."
-                    }
-                    ImageOutputMode::Jpeg => {
-                        "Every page is decoded and re-encoded as JPEG."
-                    }
-                };
-                ui.label(RichText::new(note).small().color(MUTED));
-                ui.label(
-                    RichText::new(format!(
-                        "Parallel encoding on {} CPU thread(s).",
-                        rayon::current_num_threads()
-                    ))
-                    .small()
-                    .color(MUTED),
-                );
+                image_mode_controls(ui, &mut self.options, !self.running, true);
 
                 ui.add_space(10.0);
                 ui.separator();
@@ -971,7 +952,7 @@ impl App {
                         ui.add_space(6.0);
                         ui.label(
                             RichText::new(
-                                "or use \u{201c}Select Files\u{201d} in the top-right corner",
+                                "or use \u{201c}Select Files\u{201d} above. For image scans and page reordering, open the Composer tab.",
                             )
                             .color(MUTED),
                         );
@@ -1225,16 +1206,25 @@ impl eframe::App for App {
                 self.draw_bottom(ui);
                 self.draw_queue(ui);
             }
+            Tab::Composer => {
+                let action = self.composer.ui(ui, &mut self.options);
+                if let Some(path) = action.open_reader {
+                    self.open_in_reader(path, &ctx);
+                }
+                if let Some(path) = action.reveal {
+                    reveal_in_folder(&path);
+                }
+            }
             Tab::Reader => {
                 self.reader.ui(ui);
             }
         }
 
         if self.drop_hover {
-            let label = if self.tab == Tab::Reader {
-                "Drop a CBZ, CBR or PDF to read"
-            } else {
-                "Drop PDF/CBR comics or a folder"
+            let label = match self.tab {
+                Tab::Reader => "Drop a CBZ, CBR or PDF to read",
+                Tab::Composer => "Drop images, a PDF/CBR, or a folder of scans",
+                Tab::Converter => "Drop PDF/CBR comics or a folder",
             };
             draw_drop_overlay(&ctx, ui.max_rect(), label);
         }
@@ -1245,8 +1235,8 @@ impl eframe::App for App {
         if self.running {
             // Continuous repaints keep the animated progress bars at 60 FPS.
             ctx.request_repaint();
-        } else if probing {
-            ctx.request_repaint_after(Duration::from_millis(100));
+        } else if probing || self.composer.wants_repaint() {
+            ctx.request_repaint_after(Duration::from_millis(80));
         }
     }
 }
@@ -1288,6 +1278,75 @@ fn status_badge(ui: &mut Ui, status: JobStatus) {
         .show(ui, |ui| {
             ui.label(RichText::new(status.label()).small().strong().color(color));
         });
+}
+
+/// Shared output-image controls used by both the batch Converter options and
+/// the Composer export panel.
+pub(crate) fn image_mode_controls(
+    ui: &mut Ui,
+    options: &mut ConvertOptions,
+    enabled: bool,
+    parallel_note: bool,
+) {
+    ui.add_enabled_ui(enabled, |ui| {
+        egui::ComboBox::from_id_salt("image_mode")
+            .width(ui.available_width())
+            .selected_text(options.image_mode.short_label())
+            .show_ui(ui, |ui| {
+                for mode in [
+                    ImageOutputMode::Original,
+                    ImageOutputMode::PngBest,
+                    ImageOutputMode::WebpLossless,
+                    ImageOutputMode::WebpLossy,
+                    ImageOutputMode::Jpeg,
+                ] {
+                    ui.selectable_value(&mut options.image_mode, mode, mode.label());
+                }
+            });
+
+        match options.image_mode {
+            ImageOutputMode::WebpLossy => {
+                ui.add(egui::Slider::new(&mut options.webp_quality, 70..=100).text("WebP quality"));
+                ui.label(
+                    RichText::new("Lower quality = smaller files; pages are never resized.")
+                        .small()
+                        .color(MUTED),
+                );
+            }
+            ImageOutputMode::Jpeg => {
+                ui.add(egui::Slider::new(&mut options.jpeg_quality, 75..=100).text("JPEG quality"));
+                ui.label(
+                    RichText::new("Lower quality = smaller files; pages are never resized.")
+                        .small()
+                        .color(MUTED),
+                );
+            }
+            _ => {}
+        }
+    });
+    let note = match options.image_mode {
+        ImageOutputMode::Original => {
+            "PDF JPEG streams and imported images are copied byte-for-byte; other PDF streams \
+             become max-compression PNG."
+        }
+        ImageOutputMode::PngBest => {
+            "Every page is decoded and re-encoded as lossless max-compression PNG."
+        }
+        ImageOutputMode::WebpLossless => "Every page is decoded and re-encoded as lossless WebP.",
+        ImageOutputMode::WebpLossy => "Every page is decoded and re-encoded as lossy WebP.",
+        ImageOutputMode::Jpeg => "Every page is decoded and re-encoded as JPEG.",
+    };
+    ui.label(RichText::new(note).small().color(MUTED));
+    if parallel_note {
+        ui.label(
+            RichText::new(format!(
+                "Parallel encoding on {} CPU thread(s).",
+                rayon::current_num_threads()
+            ))
+            .small()
+            .color(MUTED),
+        );
+    }
 }
 
 fn apply_outcome(job: &mut Job, outcome: &ConvertOutcome) {
@@ -1365,7 +1424,7 @@ fn input_kind_label(path: &Path) -> &'static str {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     if bytes >= 1_000_000_000 {
         format!("{:.2} GB", bytes as f64 / 1_000_000_000.0)
     } else if bytes >= 1_000_000 {
